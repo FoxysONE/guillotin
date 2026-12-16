@@ -31,7 +31,13 @@ const cam = document.getElementById('cam');
 const clip = document.getElementById('clip');
 const status = document.getElementById('status');
 const MIN_SCORE = 0.35;   // confiance minimale pour "cell phone"
-const GRACE_MS = 1500;    // délai sans téléphone avant de mettre en pause (évite le clignotement)
+const GRACE_MS = 600;     // délai sans téléphone avant de mettre en pause (évite le clignotement)
+
+// Chargé dès l'ouverture de la page (pas au clic), puis "chauffé" pour que la 1re détection ne soit pas lente.
+const modelReady = cocoSsd.load({ base: 'mobilenet_v2' }).then(async m => {
+  await m.detect(document.createElement('canvas'));
+  return m;
+});
 
 document.getElementById('go').addEventListener('click', async () => {
   // Retiré tout de suite : un double clic lançait deux fois le démarrage. Le clic suffit à autoriser le son plus tard.
@@ -42,9 +48,9 @@ document.getElementById('go').addEventListener('click', async () => {
   } catch (e) {
     status.textContent = 'Caméra refusée : ' + e.message; return;
   }
-  status.textContent = 'Chargement du modèle (~10 s)…';
+  status.textContent = 'Chargement du modèle…';
   let model;
-  try { model = await cocoSsd.load({ base: 'mobilenet_v2' }); }
+  try { model = await modelReady; }
   catch (e) { status.textContent = 'Échec du chargement du modèle : ' + e.message; return; }
   status.textContent = 'Je te surveille 👀';
   let lastSeen = 0;
@@ -59,7 +65,7 @@ document.getElementById('go').addEventListener('click', async () => {
       if (caught && clip.paused) clip.play().catch(e => status.textContent = 'Lecture bloquée : ' + e.message);
       if (!caught && !clip.paused) clip.pause();
     }
-    setTimeout(loop, 150);
+    requestAnimationFrame(loop); // à chaque image : une détection prend ~15 ms
   })();
 }, { once: true });
 </script>
