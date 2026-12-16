@@ -19,13 +19,14 @@
   <h1>Pose ce téléphone.</h1>
   <p>La caméra te surveille. Sors ton téléphone et tu verras.</p>
   <button id="go">Activer la caméra</button>
+  <small id="load">Chargement du modèle…</small>
 </div>
 <video id="cam" autoplay muted playsinline></video>
-<video id="clip" src="video.mp4" playsinline preload="auto" loop></video>
+<video id="clip" src="video.mp4" playsinline preload="metadata" loop></video>
 <div id="status"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js" defer></script>
 <script>
 const cam = document.getElementById('cam');
 const clip = document.getElementById('clip');
@@ -34,10 +35,14 @@ const MIN_SCORE = 0.3;    // confiance minimale pour "cell phone"
 const GRACE_MS = 600;     // délai sans téléphone avant de mettre en pause (évite le clignotement)
 
 // Chargé dès l'ouverture de la page (pas au clic), puis "chauffé" pour que la 1re détection ne soit pas lente.
-const modelReady = cocoSsd.load({ base: 'mobilenet_v2' }).then(async m => {
+// Attend 'load' : les bibliothèques sont en defer pour que le bouton réponde tout de suite.
+const modelReady = new Promise(r => addEventListener('load', r)).then(async () => {
+  const m = await cocoSsd.load({ base: 'mobilenet_v2', modelUrl: 'model/model.json' }); // version compressée (17 Mo au lieu de 68), voir tools/quantize.py
   await m.detect(document.createElement('canvas'));
   return m;
 });
+const loadInfo = document.getElementById('load');
+modelReady.then(() => loadInfo.textContent = 'Modèle prêt ✅', e => loadInfo.textContent = 'Échec du modèle : ' + e.message);
 
 // Coins zoomés (x, y, largeur, hauteur en fraction de l'image) : un téléphone coupé au bord y paraît plus gros.
 const CORNERS = [[0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6],
