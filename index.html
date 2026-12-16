@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retourne travailler</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #eee; font: 16px system-ui, sans-serif; }
+  #start { position: fixed; inset: 0; display: grid; place-content: center; gap: 1rem; text-align: center; }
+  #start button { font-size: 1.3rem; padding: .8rem 1.6rem; border: 0; border-radius: 8px; background: #e33; color: #fff; cursor: pointer; }
+  #cam { position: fixed; right: 1rem; bottom: 1rem; width: 240px; border-radius: 8px; transform: scaleX(-1); }
+  #status { position: fixed; left: 1rem; bottom: 1rem; }
+  #clip { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; display: none; }
+  body.caught #clip { display: block; }
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>Pose ce téléphone.</h1>
+  <p>La caméra te surveille. Sors ton téléphone et tu verras.</p>
+  <button id="go">Activer la caméra</button>
+</div>
+<video id="cam" autoplay muted playsinline></video>
+<video id="clip" src="video.mp4" playsinline preload="auto" loop></video>
+<div id="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const cam = document.getElementById('cam');
+const clip = document.getElementById('clip');
+const status = document.getElementById('status');
+const MIN_SCORE = 0.45;   // confiance minimale pour "cell phone"
+const GRACE_MS = 1500;    // délai sans téléphone avant de mettre en pause (évite le clignotement)
+
+document.getElementById('go').onclick = async () => {
+  // Le clic débloque la lecture avec son : on "prime" la vidéo puis on la remet en pause.
+  await clip.play().catch(() => {}); clip.pause();
+  document.getElementById('start').remove();
+  status.textContent = 'Chargement du modèle…';
+  try {
+    cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+  } catch (e) {
+    status.textContent = 'Caméra refusée : ' + e.message; return;
+  }
+  const model = await cocoSsd.load({ base: 'mobilenet_v2' });
+  status.textContent = 'Je te surveille 👀';
+  let lastSeen = 0;
+  (async function loop() {
+    if (cam.readyState >= 2) {
+      const preds = await model.detect(cam);
+      if (preds.some(p => p.class === 'cell phone' && p.score >= MIN_SCORE)) lastSeen = Date.now();
+      const caught = Date.now() - lastSeen < GRACE_MS;
+      document.body.classList.toggle('caught', caught);
+      // play()/pause() reprennent là où on s'était arrêté : pas de retour au début.
+      if (caught && clip.paused) clip.play();
+      if (!caught && !clip.paused) clip.pause();
+    }
+    setTimeout(loop, 150);
+  })();
+};
+</script>
+</body>
+</html>
