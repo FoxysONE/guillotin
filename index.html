@@ -50,10 +50,16 @@ const CORNERS = [[0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, 
 const crop = document.createElement('canvas');
 const isPhone = preds => preds.some(p => p.class === 'cell phone' && p.score >= MIN_SCORE);
 
+const caughtNow = () => document.body.classList.contains('caught');
+// Garde-fou : la vidéo ne tourne que si un téléphone est détecté (Safari iOS ignore parfois une pause trop tôt).
+clip.addEventListener('playing', () => { if (!caughtNow()) clip.pause(); });
+
 document.getElementById('go').addEventListener('click', async () => {
   document.getElementById('start').remove();
   // iPhone : play() n'est permis que pendant un clic. On lance la vidéo ici (avant tout await) pour la débloquer.
-  clip.play().then(() => { if (!document.body.classList.contains('caught')) clip.pause(); }).catch(() => {});
+  // Lancée sans le son, et le garde-fou 'playing' ci-dessous la remet aussitôt en pause.
+  clip.muted = true;
+  clip.play().catch(() => {}).finally(() => { if (!caughtNow()) clip.pause(); clip.muted = false; });
   status.textContent = 'Autorise la caméra…';
   try {
     cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
