@@ -30,7 +30,7 @@
 const cam = document.getElementById('cam');
 const clip = document.getElementById('clip');
 const status = document.getElementById('status');
-const MIN_SCORE = 0.35;   // confiance minimale pour "cell phone"
+const MIN_SCORE = 0.3;    // confiance minimale pour "cell phone"
 const GRACE_MS = 600;     // délai sans téléphone avant de mettre en pause (évite le clignotement)
 
 // Chargé dès l'ouverture de la page (pas au clic), puis "chauffé" pour que la 1re détection ne soit pas lente.
@@ -39,9 +39,16 @@ const modelReady = cocoSsd.load({ base: 'mobilenet_v2' }).then(async m => {
   return m;
 });
 
+// Coins zoomés (x, y, largeur, hauteur en fraction de l'image) : un téléphone coupé au bord y paraît plus gros.
+const CORNERS = [[0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6],
+                 [0, 0, .4, .4], [.6, 0, .4, .4], [0, .6, .4, .4], [.6, .6, .4, .4]];
+const crop = document.createElement('canvas');
+const isPhone = preds => preds.some(p => p.class === 'cell phone' && p.score >= MIN_SCORE);
+
 document.getElementById('go').addEventListener('click', async () => {
-  // Retiré tout de suite : un double clic lançait deux fois le démarrage. Le clic suffit à autoriser le son plus tard.
   document.getElementById('start').remove();
+  // iPhone : play() n'est permis que pendant un clic. On lance la vidéo ici (avant tout await) pour la débloquer.
+  clip.play().then(() => { if (!document.body.classList.contains('caught')) clip.pause(); }).catch(() => {});
   status.textContent = 'Autorise la caméra…';
   try {
     cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
@@ -53,16 +60,22 @@ document.getElementById('go').addEventListener('click', async () => {
   try { model = await modelReady; }
   catch (e) { status.textContent = 'Échec du chargement du modèle : ' + e.message; return; }
   status.textContent = 'Je te surveille 👀';
-  let lastSeen = 0;
+  let lastSeen = 0, corner = 0;
   (async function loop() {
     if (cam.readyState >= 2) {
-      const preds = await model.detect(cam);
-      if (preds.some(p => p.class === 'cell phone' && p.score >= MIN_SCORE)) lastSeen = Date.now();
-      status.textContent = 'Je te surveille 👀 — vu : ' + (preds.map(p => `${p.class} ${Math.round(p.score * 100)}%`).join(', ') || 'rien');
+      // Par défaut le modèle jette tout ce qui est sous 50 % : on baisse pour attraper les téléphones partiels.
+      const preds = await model.detect(cam, 20, 0.2);
+      // À chaque image, on analyse aussi un coin agrandi (tour à tour, 2 niveaux de zoom).
+      const [x, y, w, h] = CORNERS[corner++ % CORNERS.length], vw = cam.videoWidth, vh = cam.videoHeight;
+      crop.width = vw * w; crop.height = vh * h;
+      crop.getContext('2d').drawImage(cam, vw * x, vh * y, crop.width, crop.height, 0, 0, crop.width, crop.height);
+      const cornerPreds = await model.detect(crop, 20, 0.2);
+      if (isPhone(preds) || isPhone(cornerPreds)) lastSeen = Date.now();
+      status.textContent = 'Je te surveille 👀 — vu : ' + ([...preds, ...cornerPreds].map(p => `${p.class} ${Math.round(p.score * 100)}%`).join(', ') || 'rien');
       const caught = Date.now() - lastSeen < GRACE_MS;
       document.body.classList.toggle('caught', caught);
       // play()/pause() reprennent là où on s'était arrêté : pas de retour au début.
-      if (caught && clip.paused) clip.play().catch(e => status.textContent = 'Lecture bloquée : ' + e.message);
+      if (caught && clip.paused) clip.play().catch(() => { clip.muted = true; clip.play(); }); // son bloqué : au moins l'image
       if (!caught && !clip.paused) clip.pause();
     }
     requestAnimationFrame(loop); // à chaque image : une détection prend ~15 ms
