@@ -36,10 +36,12 @@ const GRACE_MS = 600;     // délai sans téléphone avant de mettre en pause (�
 
 // Chargé dès l'ouverture de la page (pas au clic), puis "chauffé" pour que la 1re détection ne soit pas lente.
 // Attend 'load' : les bibliothèques sont en defer pour que le bouton réponde tout de suite.
+let model = null;
 const modelReady = new Promise(r => addEventListener('load', r)).then(async () => {
-  const m = await cocoSsd.load({ base: 'mobilenet_v2', modelUrl: 'model/model.json' }); // version compressée (17 Mo au lieu de 68), voir tools/quantize.py
+  // Version allégée et compressée : 4,5 Mo au lieu de 68 (voir tools/quantize.py).
+  const m = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: 'model/model.json' });
   await m.detect(document.createElement('canvas'));
-  return m;
+  return model = m;
 });
 const loadInfo = document.getElementById('load');
 modelReady.then(() => loadInfo.textContent = 'Modèle prêt ✅', e => loadInfo.textContent = 'Échec du modèle : ' + e.message);
@@ -50,6 +52,25 @@ const CORNERS = [[0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, 
 const crop = document.createElement('canvas');
 const isPhone = preds => preds.some(p => p.class === 'cell phone' && p.score >= MIN_SCORE);
 
+// Coque verte : détectée par la couleur, sans modèle, donc dès la 1re seconde.
+const GREEN_MIN = 0.015;  // part de l'image en plus du vert déjà présent (1,5 %) pour déclencher
+const small = document.createElement('canvas'); small.width = 64; small.height = 48;
+const smallCtx = small.getContext('2d', { willReadFrequently: true });
+function isGreen(r, g, b) {
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  if (max !== g || max < 40 || d / max < 0.35) return false; // vert dominant, assez lumineux et saturé
+  const hue = 120 + 60 * (b - r) / d;                         // teinte en degrés quand le vert domine
+  return hue >= 75 && hue <= 165;
+}
+function greenRatio(data) {
+  let n = 0;
+  for (let i = 0; i < data.length; i += 4) if (isGreen(data[i], data[i + 1], data[i + 2])) n++;
+  return n / (data.length / 4);
+}
+// Auto-test : vert franc, vert foncé, kaki → vert ; gris, peau, bleu → non.
+console.assert([[40,180,60],[20,90,40],[110,140,40]].every(c => isGreen(...c)) &&
+  ![[128,128,128],[220,170,140],[40,90,200],[0,0,0]].some(c => isGreen(...c)), 'isGreen');
+
 const caughtNow = () => document.body.classList.contains('caught');
 // Garde-fou : la vidéo ne tourne que si un téléphone est détecté (Safari iOS ignore parfois une pause trop tôt).
 clip.addEventListener('playing', () => { if (!caughtNow()) clip.pause(); });
@@ -57,7 +78,7 @@ clip.addEventListener('playing', () => { if (!caughtNow()) clip.pause(); });
 document.getElementById('go').addEventListener('click', async () => {
   document.getElementById('start').remove();
   // iPhone : play() n'est permis que pendant un clic. On lance la vidéo ici (avant tout await) pour la débloquer.
-  // Lancée sans le son, et le garde-fou 'playing' ci-dessous la remet aussitôt en pause.
+  // Lancée sans le son, et le garde-fou 'playing' ci-dessus la remet aussitôt en pause.
   clip.muted = true;
   clip.play().catch(() => {}).finally(() => { if (!caughtNow()) clip.pause(); clip.muted = false; });
   status.textContent = 'Autorise la caméra…';
@@ -66,30 +87,37 @@ document.getElementById('go').addEventListener('click', async () => {
   } catch (e) {
     status.textContent = 'Caméra refusée : ' + e.message; return;
   }
-  status.textContent = 'Chargement du modèle…';
-  let model;
-  try { model = await modelReady; }
-  catch (e) { status.textContent = 'Échec du chargement du modèle : ' + e.message; return; }
-  status.textContent = 'Je te surveille 👀';
-  let lastSeen = 0, corner = 0;
+  modelReady.catch(e => status.textContent = 'Échec du modèle (coque verte seulement) : ' + e.message);
+  let lastSeen = 0, corner = 0, greenBase = null;
   (async function loop() {
     if (cam.readyState >= 2) {
-      // Par défaut le modèle jette tout ce qui est sous 50 % : on baisse pour attraper les téléphones partiels.
-      const preds = await model.detect(cam, 20, 0.2);
-      // À chaque image, on analyse aussi un coin agrandi (tour à tour, 2 niveaux de zoom).
-      const [x, y, w, h] = CORNERS[corner++ % CORNERS.length], vw = cam.videoWidth, vh = cam.videoHeight;
-      crop.width = vw * w; crop.height = vh * h;
-      crop.getContext('2d').drawImage(cam, vw * x, vh * y, crop.width, crop.height, 0, 0, crop.width, crop.height);
-      const cornerPreds = await model.detect(crop, 20, 0.2);
-      if (isPhone(preds) || isPhone(cornerPreds)) lastSeen = Date.now();
-      status.textContent = 'Je te surveille 👀 — vu : ' + ([...preds, ...cornerPreds].map(p => `${p.class} ${Math.round(p.score * 100)}%`).join(', ') || 'rien');
+      // 1) Couleur : vert en plus du vert normal de la pièce (base apprise lentement, seulement sans téléphone).
+      smallCtx.drawImage(cam, 0, 0, small.width, small.height);
+      const green = greenRatio(smallCtx.getImageData(0, 0, small.width, small.height).data);
+      greenBase ??= green;
+      const greenHit = green - greenBase >= GREEN_MIN;
+      if (!greenHit && !caughtNow()) greenBase += (green - greenBase) * 0.02;
+      let seen = greenHit, preds = [];
+      // 2) Modèle (dès qu'il est chargé) : image entière + un coin agrandi à tour de rôle (2 niveaux de zoom).
+      if (model) {
+        // Par défaut le modèle jette tout ce qui est sous 50 % : on baisse pour attraper les téléphones partiels.
+        preds = await model.detect(cam, 20, 0.2);
+        const [x, y, w, h] = CORNERS[corner++ % CORNERS.length], vw = cam.videoWidth, vh = cam.videoHeight;
+        crop.width = vw * w; crop.height = vh * h;
+        crop.getContext('2d').drawImage(cam, vw * x, vh * y, crop.width, crop.height, 0, 0, crop.width, crop.height);
+        preds.push(...await model.detect(crop, 20, 0.2));
+        seen ||= isPhone(preds);
+      }
+      if (seen) lastSeen = Date.now();
+      status.textContent = (model ? 'Je te surveille 👀' : 'Je te surveille 👀 (modèle en chargement : coque verte seulement)') +
+        ` — vert ${Math.round(green * 100)} %` + (preds.length ? ' — vu : ' + preds.map(p => `${p.class} ${Math.round(p.score * 100)}%`).join(', ') : '');
       const caught = Date.now() - lastSeen < GRACE_MS;
       document.body.classList.toggle('caught', caught);
       // play()/pause() reprennent là où on s'était arrêté : pas de retour au début.
       if (caught && clip.paused) clip.play().catch(() => { clip.muted = true; clip.play(); }); // son bloqué : au moins l'image
       if (!caught && !clip.paused) clip.pause();
     }
-    requestAnimationFrame(loop); // à chaque image : une détection prend ~15 ms
+    requestAnimationFrame(loop);
   })();
 }, { once: true });
 </script>
