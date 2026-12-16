@@ -30,35 +30,38 @@
 const cam = document.getElementById('cam');
 const clip = document.getElementById('clip');
 const status = document.getElementById('status');
-const MIN_SCORE = 0.45;   // confiance minimale pour "cell phone"
+const MIN_SCORE = 0.35;   // confiance minimale pour "cell phone"
 const GRACE_MS = 1500;    // délai sans téléphone avant de mettre en pause (évite le clignotement)
 
-document.getElementById('go').onclick = async () => {
-  // Le clic débloque la lecture avec son : on "prime" la vidéo puis on la remet en pause.
-  await clip.play().catch(() => {}); clip.pause();
+document.getElementById('go').addEventListener('click', async () => {
+  // Retiré tout de suite : un double clic lançait deux fois le démarrage. Le clic suffit à autoriser le son plus tard.
   document.getElementById('start').remove();
-  status.textContent = 'Chargement du modèle…';
+  status.textContent = 'Autorise la caméra…';
   try {
     cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
   } catch (e) {
     status.textContent = 'Caméra refusée : ' + e.message; return;
   }
-  const model = await cocoSsd.load({ base: 'mobilenet_v2' });
+  status.textContent = 'Chargement du modèle (~10 s)…';
+  let model;
+  try { model = await cocoSsd.load({ base: 'mobilenet_v2' }); }
+  catch (e) { status.textContent = 'Échec du chargement du modèle : ' + e.message; return; }
   status.textContent = 'Je te surveille 👀';
   let lastSeen = 0;
   (async function loop() {
     if (cam.readyState >= 2) {
       const preds = await model.detect(cam);
       if (preds.some(p => p.class === 'cell phone' && p.score >= MIN_SCORE)) lastSeen = Date.now();
+      status.textContent = 'Je te surveille 👀 — vu : ' + (preds.map(p => `${p.class} ${Math.round(p.score * 100)}%`).join(', ') || 'rien');
       const caught = Date.now() - lastSeen < GRACE_MS;
       document.body.classList.toggle('caught', caught);
       // play()/pause() reprennent là où on s'était arrêté : pas de retour au début.
-      if (caught && clip.paused) clip.play();
+      if (caught && clip.paused) clip.play().catch(e => status.textContent = 'Lecture bloquée : ' + e.message);
       if (!caught && !clip.paused) clip.pause();
     }
     setTimeout(loop, 150);
   })();
-};
+}, { once: true });
 </script>
 </body>
 </html>
